@@ -1,3 +1,7 @@
+# PyTorch CPU-only version for Windows compatibility
+torch==2.1.0
+torchvision==0.16.0
+# Other dependencies
 qdrant-client==1.7.1
 sentence-transformers==2.2.2
 PyPDF2==3.0.1
