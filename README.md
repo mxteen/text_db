@@ -1,139 +1,233 @@
 # Text Database System
 
-A multilingual (Russian/English) vector database system using Qdrant and LaBSE embeddings.
+Локальная поисковая система по коллекции PDF/TXT/MD-документов: гибридный поиск (dense + BM25), RRF, опциональное переранжирование cross-encoder и оценка уверенности. Всё хранится в одном файле SQLite, Qdrant не используется.
 
-## Features
+## Возможности
 
-- **Multilingual Support**: Supports both Russian and English languages
-- **Vector Database**: Uses Qdrant to store and retrieve text embeddings
-- **Simple CLI**: Interactive command line interface to query the database
-- **Auto-Database Updates**: Automatically detects new files and recreates the vector database when needed
-- **Multiple File Formats**: Processes PDF, TXT, and MD files
+- **Гибридный поиск**: dense-векторы (LaBSE-en-ru, cosine) и BM25 с морфологией русского языка.
+- **RRF Fusion**: объединение ранжированных списков через Reciprocal Rank Fusion.
+- **Переранжирование**: `bge-reranker-v2-m3` в ONNX INT8 (включено по умолчанию).
+- **Постобработка**: глобальная дедупликация и confidence gap.
+- **Один файл БД**: `db/search.sqlite3` содержит тексты, векторы, BM25-постинги, метаданные и кэш эмбеддингов запросов.
+- **Автообновление индекса**: отслеживаются изменения файлов, модели эмбеддингов, размера чанка и версии анализатора.
+- **Форматы файлов**: PDF, TXT, MD.
 
-## Installation
+## Установка
 
-1. Install dependencies:
+Проект использует [uv](https://docs.astral.sh/uv/) для создания окружения и установки Python-библиотек (Python 3.13). `pip` не требуется.
+
+Установите `uv`, если он ещё не установлен.
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Linux:
+
 ```bash
-pip install -r requirements.txt
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-2. The LaBSE-en-ru model will be automatically downloaded on first run (this may take a few minutes).
+Обычно вручную устанавливать зависимости не нужно: `run.bat` (Windows) и `run.sh` (Linux) сами создают `.venv` через `uv` и ставят пакеты из `requirements.txt` при первом запуске или после изменения файла. Для ручной установки:
 
-## Usage
-
-1. Place your text files (PDF, TXT, MD) in the `texts/` folder.
-
-2. Run the main script:
 ```bash
-python main.py
+uv venv --python 3.13
+uv pip install -r requirements.txt
 ```
 
-3. The system will:
-   - Scan the `texts/` folder for files
-   - Check if the database needs to be rebuilt (based on file changes)
-   - Build or update the database if needed
-   - Start an interactive query interface
+`uv pip` автоматически использует `.venv` в каталоге проекта.
 
-4. Type your questions in the interactive mode. Type `exit` or `quit` to exit.
+Для запуска тестов:
 
-5. (Optional) Customize settings in `config.py` to adjust the number of results, chunk size, and overlap.
+```bash
+uv pip install -r requirements-dev.txt
+uv run --no-project pytest -q
+```
 
-## Project Structure
+Обычные тесты не загружают ML-модели. Тяжёлый smoke-тест с реальными LaBSE и ONNX reranker запускается отдельно (нужны скачанные модели и подготовленный reranker):
+
+```powershell
+$env:RUN_MODEL_INTEGRATION = "1"
+uv run --no-project pytest tests/test_integration_models.py -q -s
+```
+
+### Подготовка reranker
+
+Переранжирование включено по умолчанию (`RERANK_ENABLED = True`), поэтому перед первым запуском нужно подготовить ONNX INT8-артефакт.
+
+Windows:
+
+```bat
+.venv\Scripts\python scripts\prepare_reranker.py
+```
+
+Linux:
+
+```bash
+.venv/bin/python scripts/prepare_reranker.py
+```
+
+Скрипт скачивает заранее квантованную модель `onnx-community/bge-reranker-v2-m3-ONNX` с Hugging Face в `models/bge-reranker-v2-m3-int8/` (ожидаемый файл модели: `onnx/model_quantized.onnx`).
+
+Если Hugging Face недоступен, можно указать зеркало.
+
+Windows (PowerShell):
+
+```powershell
+$env:HF_ENDPOINT = "https://hf-mirror.com"
+.venv\Scripts\python scripts\prepare_reranker.py
+```
+
+Linux:
+
+```bash
+HF_ENDPOINT=https://hf-mirror.com .venv/bin/python scripts/prepare_reranker.py
+```
+
+Альтернативы:
+
+- скачать другой совместимый каталог: `.venv\Scripts\python scripts\prepare_reranker.py --repo <repo_id> --output <dir> --model-file <relative/onnx/path>` (Linux — `.venv/bin/python`);
+- вручную положить файлы токенизатора и INT8 ONNX-модель в каталоги из `config.py`;
+- отключить reranker: `RERANK_ENABLED = False` в `config.py` (тогда поиск работает в режиме RRF).
+
+При отсутствии артефакта с включённым reranker программа завершится с понятной ошибкой. Если модель падает уже во время запроса, поиск возвращается к RRF-порядку с предупреждением.
+
+## Использование
+
+1. Поместите PDF, TXT или MD-файлы в папку `texts/` (можно в подпапки).
+2. Запустите скрипт для вашей ОС.
+
+Windows (из проводника — двойным щелчком по `run.bat`, либо из командной строки):
+
+```bat
+run.bat
+```
+
+Linux:
+
+```bash
+chmod +x run.sh   # один раз
+./run.sh
+```
+
+Скрипты создают `.venv` через `uv`, устанавливают зависимости из `requirements.txt` (только при первом запуске или если файл изменился) и запускают `main.py`. Для ручного запуска после активации окружения можно использовать `.venv\Scripts\python main.py` (Windows) или `.venv/bin/python main.py` (Linux).
+
+3. Программа:
+   - посчитает хэши файлов и сравнит их с БД;
+   - пересоберёт индекс, только если файлы или параметры пайплайна изменились;
+   - загрузит модели и запустит интерактивный режим.
+4. Введите вопрос. Для выхода: `exit`, `quit`, `q` или `Ctrl+C`.
+
+При запуске без текстов создаётся пустая БД, программа сообщает об этом и завершается.
+
+> Старый каталог Qdrant (`db/` предыдущих версий) не используется. Новый файл БД называется `db/search.sqlite3`; старые данные можно удалить вручную.
+
+## Как работает поиск
+
+1. **Обработка запроса**
+   - Нормализация: Unicode NFKC, удаление управляющих символов, схлопывание пробелов, обрезка.
+   - Для BM25: нижний регистр, `ё → е`, токенизация, удаление стоп-слов, лемматизация русских слов (`pymorphy3`), стемминг английских слов (Snowball). Для русских слов индексируются до трёх наиболее вероятных нормальных форм, чтобы снимать контекстную неоднозначность (например, «стали» → «стать» и «сталь»). Обозначения вроде `09Г2С` и `316L` сохраняются как отдельные токены.
+   - Эмбеддинг запроса (LaBSE-en-ru) ищется в дисковом SQLite-кэше по ключу `модель + нормализованный запрос`. In-memory LRU отсутствует: приложение можно запускать по необходимости, кэш сохраняется между запусками. Кэшируется только эмбеддинг запроса, не результаты поиска и не rerank-оценки.
+
+2. **Гибридный поиск (параллельно)**
+   - **Dense**: нормализованные векторы из `dense_vectors` загружаются в NumPy-матрицу один раз на процесс; cosine similarity считается скалярным произведением, top `DENSE_TOP_K = 50`.
+   - **Sparse**: BM25 по постингам `(term, chunk_id, tf)` из SQLite, top `SPARSE_TOP_K = 50`, `k1 = 1.5`, `b = 0.75`.
+   - При отказе одной ветки поиск продолжается по второй с предупреждением.
+
+3. **RRF Fusion**
+   - `RRF_K = 60`, до `FUSION_TOP_K = 30` кандидатов.
+   - Оценка чанка: сумма `1 / (k + rank)` по dense- и sparse-спискам (ранг с 1).
+   - Детерминированный tie-break: RRF-оценка → dense-оценка → sparse-оценка → `id`.
+
+4. **Дедупликация**
+   - Глобальная, до reranker: одинаковый текст из разных файлов считается дубликатом.
+   - Точные дубликаты — по нормализованному тексту без учёта регистра и пробелов.
+   - Почти дубликаты — Jaccard множеств лемматизированных токенов `>= 0.9`.
+   - Из пары остаётся кандидат с более высоким рейтингом.
+
+5. **Переранжирование (опционально, по умолчанию включено)**
+   - До `RERANK_TOP_K = 20` уникальных кандидатов (или больше, если запрошен больший `limit`).
+   - Пары «запрос + текст» оцениваются cross-encoder `bge-reranker-v2-m3` (ONNX INT8, CPU, `max_length = 512`, батчи по 8).
+   - Логит переводится сигмоидой в вероятность; она становится итоговым score.
+   - Модель загружается при старте; при ошибке во время запроса reranker отключается до конца сессии, результаты возвращаются в RRF-порядке.
+
+6. **Постобработка**
+   - Итоговый список ограничивается `N_TEXTS = 5` (или переданным `limit`).
+   - **Confidence gap** считается до обрезки по двум лучшим результатам после дедупликации:
+     - `gap_abs = s1 - s2`;
+     - `gap_rel = gap_abs / s1` (при `s1 > 0`);
+     - `HIGH` при `gap_rel >= 0.15`, `MEDIUM` при `>= 0.05`, иначе `LOW`;
+     - при одном результате — `N/A`.
+   - Confidence отражает разделение лидеров, а не откалиброванную вероятность правильного ответа. Тип итоговой оценки (`rrf` или `rerank`) выводится в результатах.
+
+## Хранилище
+
+Файл `db/search.sqlite3`:
+
+- `meta` — версия схемы, модель эмбеддингов, параметры чанкинга, хэши файлов, статистика;
+- `chunks` — `id`, `file_path`, `chunk_index`, текст, число токенов;
+- `dense_vectors` — нормализованные `float32`-векторы;
+- `bm25_postings` — `(term, chunk_id, tf)`;
+- `bm25_terms` — `(term, df)`;
+- `query_embedding_cache` — дисковый LRU-кэш эмбеддингов запросов.
+
+Пересборка выполняется в одной транзакции и сохраняет кэш эмбеддингов. При изменении файлов, `EMBEDDING_MODEL`, `CHUNK_SIZE`, `OVERLAP`, `SCHEMA_VERSION` или `ANALYZER_VERSION` индекс пересобирается автоматически.
+
+Dense-поиск — полный перебор по матрице в памяти процесса. Для корпуса в десятки тысяч чанков это быстро и не требует отдельной векторной БД. При росте до сотен тысяч чанков dense-поиск стоит заменить на ANN-индекс (Qdrant-сервер, FAISS и т.п.) — остальной пайплайн изолирован в `search_engine.py`.
+
+## Настройки (`config.py`)
+
+| Параметр | По умолчанию | Назначение |
+|---|---|---|
+| `N_TEXTS` | 5 | Число результатов по умолчанию |
+| `CHUNK_SIZE` / `OVERLAP` | 500 / 50 | Чанкинг, символы |
+| `DB_PATH` | `db/search.sqlite3` | Файл SQLite |
+| `EMBEDDING_MODEL` | `cointegrated/LaBSE-en-ru` | Модель эмбеддингов |
+| `EMBEDDING_CACHE_MAX_ENTRIES` | 512 | Размер дискового кэша запросов |
+| `DENSE_TOP_K` / `SPARSE_TOP_K` | 50 / 50 | Глубина веток поиска |
+| `FUSION_TOP_K` / `RRF_K` | 30 / 60 | Параметры RRF |
+| `BM25_K1` / `BM25_B` | 1.5 / 0.75 | Параметры BM25 |
+| `RERANK_ENABLED` | `True` | Включение cross-encoder |
+| `RERANKER_MODEL_DIR` | `models/bge-reranker-v2-m3-int8` | Каталог модели и токенизатора |
+| `RERANKER_MODEL_FILE` | `onnx/model_quantized.onnx` | ONNX-файл относительно каталога |
+| `RERANK_TOP_K` | 20 | Число кандидатов на rerank |
+| `RERANK_MAX_LENGTH` / `RERANK_BATCH_SIZE` | 512 / 8 | Параметры инференса |
+| `DEDUP_SIMILARITY` | 0.9 | Порог Jaccard для почти дубликатов |
+| `CONFIDENCE_HIGH` / `CONFIDENCE_MEDIUM` | 0.15 / 0.05 | Пороги relative confidence gap |
+
+## Структура проекта
 
 ```
-text_db/
-├── texts/          # Place your text files here (PDF, TXT, MD)
-├── db/             # Qdrant database storage (auto-created)
-├── main.py         # Main entry point
-├── config.py       # Configuration constants
-├── text_processor.py  # Text file processing
-├── embeddings.py   # Embedding generation using LaBSE
-├── vector_db.py    # Qdrant database management
+expert_metallurgist/
+├── texts/                    # PDF, TXT, MD (создаётся автоматически)
+├── db/                       # SQLite-база (создаётся автоматически)
+├── models/                   # ONNX-артефакт reranker (после подготовки)
+├── scripts/
+│   └── prepare_reranker.py   # загрузка INT8-версии bge-reranker-v2-m3
+├── tests/                    # unit-тесты без загрузки ML-моделей
+├── config.py                 # настройки
+├── text_analysis.py          # нормализация, морфология, токенизация
+├── text_processor.py         # чтение файлов и чанкинг
+├── storage.py                # SQLite-хранилище и транзакционная пересборка
+├── bm25.py                   # BM25 по постингам
+├── embedding_cache.py        # дисковый кэш эмбеддингов запросов
+├── embeddings.py             # LaBSE-en-ru
+├── reranker.py               # ONNX INT8 cross-encoder
+├── search_engine.py          # гибридный пайплайн, RRF, дедупликация, confidence
+├── main.py                   # точка входа и CLI
+├── run.bat                   # запуск и uv-установка зависимостей в Windows
+├── run.sh                    # запуск и uv-установка зависимостей в Linux
 ├── requirements.txt
-├── fix_pytorch.bat # PyTorch fix script for Windows (see Troubleshooting)
-└── LICENSE         # Apache License 2.0
+├── requirements-dev.txt
+└── README.md
 ```
 
-## Configuration
+## Примечания
 
-You can customize the system behavior by editing `config.py`:
-
-- **N_TEXTS**: Number of text results to return from database queries (default: 5)
-- **CHUNK_SIZE**: Maximum size of each text chunk in characters (default: 500)
-- **OVERLAP**: Number of characters to overlap between chunks (default: 50)
-
-Example:
-```python
-# config.py
-N_TEXTS = 10      # Return 10 results per query
-CHUNK_SIZE = 1000 # Use larger chunks
-OVERLAP = 100     # More overlap between chunks
-```
-
-## How It Works
-
-1. **Text Processing**: The system scans the `texts/` folder and extracts text from PDF, TXT, and MD files.
-
-2. **Chunking**: Large texts are split into overlapping chunks for better retrieval.
-
-3. **Embeddings**: Text chunks are converted to embeddings using the LaBSE-en-ru model (runs locally on CPU).
-
-4. **Storage**: Embeddings are stored in a local Qdrant database in the `db/` folder.
-
-5. **Querying**: When you ask a question, it's converted to an embedding and the database is searched for similar text chunks.
-
-6. **Auto-Updates**: The system tracks file hashes and automatically rebuilds the database when files are added, removed, or modified.
-
-## Notes
-
-- The first run will download the LaBSE-en-ru model (~1.7GB), which may take some time.
-- The model runs on CPU, so embedding generation may be slower than GPU-based solutions.
-- The database is stored locally in the `db/` folder and persists between runs.
-
-## Troubleshooting
-
-### PyTorch DLL Loading Error on Windows
-
-If you encounter an error like `OSError: [WinError 1114] Error loading "c10.dll"` on Windows, this is typically caused by a corrupted or incompatible PyTorch installation. Here are several ways to fix it:
-
-**Option 1: Use the fix script (recommended)**
-
-Run the provided fix script:
-```bash
-fix_pytorch.bat
-```
-
-**Option 2: Manual fix with CPU-only PyTorch**
-
-Run these commands in your terminal:
-```bash
-# Uninstall existing PyTorch
-.venv\Scripts\python.exe -m pip uninstall -y torch torchvision torchaudio
-
-# Reinstall PyTorch CPU-only version
-.venv\Scripts\python.exe -m pip install torch==2.1.0 torchvision==0.16.0 --index-url https://download.pytorch.org/whl/cpu
-
-# Reinstall other dependencies
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-**Option 3: Standard reinstall**
-
-If the CPU index doesn't work, try a standard reinstall:
-```bash
-.venv\Scripts\python.exe -m pip uninstall -y torch torchvision torchaudio
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-**Note:** If you still encounter issues after trying these options, you may need to install the [Visual C++ Redistributables](https://aka.ms/vs/17/release/vc_redist.x64.exe) from Microsoft.
-
-## License
-
-This project is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) file for details.
-
-This license is compatible with the licenses of the dependencies:
-- **Qdrant Client**: Apache License 2.0
-- **sentence-transformers**: Apache License 2.0
-- **LaBSE-en-ru model**: Apache License 2.0
-- **PyPDF2**: BSD-style license (compatible with Apache 2.0)
-- **python-dotenv**: BSD-style license (compatible with Apache 2.0)
+- Первый запуск LaBSE-en-ru скачает модель (~1.7 ГБ) и может занять время.
+- Модели загружаются при каждом запуске приложения: при редких запусках это ожидаемая плата за отсутствие постоянно работающего сервера. Дисковый кэш запросов при этом сохраняется между запусками.
+- Reranker работает на CPU; при необходимости число потоков задаётся через `RERANK_NUM_THREADS` (0 — настройка ONNX Runtime по умолчанию).
+- PDF обрабатывается как текстовый слой; OCR для сканов не выполняется.
+- Одновременная пересборка БД из нескольких процессов не предусмотрена; чтение из одного CLI-процесса безопасно.
