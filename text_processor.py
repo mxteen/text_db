@@ -3,7 +3,7 @@ import os
 import hashlib
 from pathlib import Path
 from typing import List, Tuple
-import PyPDF2
+from pypdf import PdfReader
 from config import CHUNK_SIZE, OVERLAP
 
 
@@ -21,7 +21,7 @@ def extract_text_from_pdf(file_path: str) -> str:
     text = ""
     try:
         with open(file_path, "rb") as file:
-            pdf_reader = PyPDF2.PdfReader(file)
+            pdf_reader = PdfReader(file)
             for page in pdf_reader.pages:
                 text += page.extract_text() + "\n"
     except Exception as e:
@@ -85,7 +85,7 @@ def get_text_files(texts_folder: str) -> List[str]:
     for ext in [".pdf", ".txt", ".md"]:
         files.extend(texts_path.glob(f"**/*{ext}"))
 
-    return [str(f) for f in files]
+    return sorted(str(f) for f in files)
 
 
 def split_text_into_chunks(text: str, chunk_size: int = None, overlap: int = None) -> List[str]:
@@ -104,6 +104,10 @@ def split_text_into_chunks(text: str, chunk_size: int = None, overlap: int = Non
         chunk_size = CHUNK_SIZE
     if overlap is None:
         overlap = OVERLAP
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    if overlap < 0 or overlap >= chunk_size:
+        raise ValueError("overlap must be non-negative and smaller than chunk_size")
     if len(text) <= chunk_size:
         return [text]
 
@@ -124,7 +128,13 @@ def split_text_into_chunks(text: str, chunk_size: int = None, overlap: int = Non
                     end = start + len(chunk)
                     break
 
-        chunks.append(chunk.strip())
-        start = end - overlap
+        chunk = chunk.strip()
+        if chunk:
+            chunks.append(chunk)
+
+        next_start = end - overlap
+        if next_start <= start:
+            next_start = end
+        start = next_start
 
     return chunks
